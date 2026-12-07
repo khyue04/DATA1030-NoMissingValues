@@ -13,9 +13,10 @@ from sklearn.preprocessing import (
     OrdinalEncoder
 )
 from sklearn.model_selection import GridSearchCV
+from sklearn.base import clone
 from sklearn.linear_model import LogisticRegression
 
-from missing_value_tools2 import (
+from missing_value_tools import (
     read_split,
     continuous_imputer,
     signed_log,
@@ -28,10 +29,15 @@ from missing_value_tools2 import (
 )
 
 
-DATA_DIR = Path(__file__).resolve().parent
+# Data in data/, results in results/ (both next to src/).
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 
 # activity_year is deliberately excluded from the predictors.
 FEATURES = continuous_ftrs + ordinal_ftrs + categorical_ftrs
+
+# The same five seeds for every model.
+SEEDS = [7, 42, 123, 1030, 2026]
 
 
 # --------------------------------------------------
@@ -42,7 +48,7 @@ def get_years(data):
     if "activity_year" not in data.columns:
         raise ValueError(
             "activity_year is missing. Rerun the updated "
-            "data_process_1.py to regenerate the split CSV files."
+            "01_data_download_split.py to regenerate the split CSV files."
         )
 
     years = pd.to_numeric(
@@ -198,7 +204,7 @@ def run_cv(
         estimator=pipe,
         param_grid=param_grid,
         cv=cv,
-        scoring="roc_auc",
+        scoring="average_precision",
         n_jobs=n_jobs,
         refit=True,
         error_score="raise"
@@ -206,7 +212,7 @@ def run_cv(
 
     grid.fit(X, y)
 
-    # best_score_: mean validation ROC AUC across the five years.
+    # best_score_: mean validation PR-AUC across the five years.
     #
     # refit=True also fits the selected pipeline on ALL
     # development observations from 2018-2023.
@@ -233,12 +239,12 @@ def evaluate_final(grid, test_path=None):
         or set(test["denied"].unique()) != {0, 1}
     ):
         raise ValueError(
-            "The 2024 test data need both binary classes for ROC AUC."
+            "The 2024 test data need both binary classes."
         )
 
     # Uses the already-fitted preprocessing and model.
     # No fitting occurs on the test data.
-    # GridSearchCV.score uses the configured ROC AUC scorer.
+    # GridSearchCV.score uses the configured PR-AUC scorer.
     return grid.score(
         test[FEATURES],
         test["denied"]
@@ -246,7 +252,72 @@ def evaluate_final(grid, test_path=None):
 
 
 # --------------------------------------------------
-# 6. Run cross-validation and report results
+# 6. Repeat the whole pipeline for every seed
+# --------------------------------------------------
+
+def run_all_seeds(
+    model,
+    param_grid,
+    impute=True,
+    *,
+    train=None,
+    evaluate_test=False,
+    n_jobs=-1
+):
+    if train is None:
+        train = read_split(
+            DATA_DIR / "hmda_train.csv"
+        )
+
+    rows = []
+
+    for seed in SEEDS:
+        # A fresh copy of the model for this seed.
+        model_seed = clone(model)
+
+        # Give the seed to the model.
+        # KNN has no random_state, so it is skipped.
+        if "random_state" in model_seed.get_params():
+            model_seed.set_params(random_state=seed)
+
+        # run_cv gives the same seed to the imputer.
+        grid = run_cv(
+            model_seed,
+            param_grid,
+            random_state=seed,
+            impute=impute,
+            train=train,
+            n_jobs=n_jobs
+        )
+
+        row = {
+            "seed": seed,
+            "best_params": grid.best_params_,
+            "cv_score": grid.best_score_
+        }
+
+        # Score of the selected parameters in each validation year.
+        for fold, year in enumerate(range(2019, 2024)):
+            row[f"val_{year}"] = grid.cv_results_[
+                f"split{fold}_test_score"
+            ][grid.best_index_]
+
+        # 2024 is scored only when the model and grid are final.
+        if evaluate_test:
+            row["test_score"] = evaluate_final(grid)
+
+        rows.append(row)
+
+        print(
+            f"seed {seed}: best {grid.best_params_}, "
+            f"CV PR-AUC {grid.best_score_:.4f}"
+        )
+
+    return pd.DataFrame(rows)
+
+
+# --------------------------------------------------
+# 7. Run cross-validation and report results
 # --------------------------------------------------
 
 def main():
@@ -286,66 +357,30 @@ def main():
     print("\nMissing-value audit (2018-2023 only):")
     print(missing_audit(train))
 
-    # Fold membership is determined by year.
-    # This seed controls randomness in the imputer/model.
-    seed = 0
-
-    # We are doing the logistic regression with L2 penalty and tuning the regularization strength C.
-    grid = run_cv(
-        model=LogisticRegression(
-            max_iter=1000,
-            random_state=seed
-        ),
+    # Logistic regression with L2 penalty, tuning C.
+    # No random_state here: run_all_seeds sets it for every seed.
+    results = run_all_seeds(
+        model=LogisticRegression(max_iter=1000),
         param_grid={
             "model__C": [0.01, 0.1, 1, 10]
         },
-        random_state=seed,
-        train=train
+        train=train,
+        evaluate_test=args.evaluate_test
     )
 
-    print("\nBest parameters:", grid.best_params_)
+    print()
+    print(results)
 
-    print(
-        f"Mean validation ROC AUC: "
-        f"{grid.best_score_:.6f}"
-    )
-
-    # Report each validation year's score for the selected C.
-    for fold, year in enumerate(range(2019, 2024)):
-        score = grid.cv_results_[
-            f"split{fold}_test_score"
-        ][grid.best_index_]
-
-        print(
-            f"Validation {year} ROC AUC: {score:.6f}"
-        )
-
-    print(
-        "\nFinal pipeline refitted on all 2018-2023 data."
-    )
-
-    results_path = DATA_DIR / "hmda_year_cv_results.csv"
-
-    pd.DataFrame(
-        grid.cv_results_
-    ).to_csv(
-        results_path,
-        index=False
-    )
-
-    print("Saved:", results_path)
-
+    score_columns = ["cv_score"]
     if args.evaluate_test:
-        test_auc = evaluate_final(grid)
+        score_columns.append("test_score")
 
-        print(
-            f"\nFinal 2024 test ROC AUC: {test_auc:.6f}"
-        )
-    else:
-        print(
-            "\n2024 was not loaded or scored. "
-            "Use --evaluate-test when ready."
-        )
+    print("\nMean and std across seeds:")
+    print(results[score_columns].agg(["mean", "std"]))
+
+    results_path = RESULTS_DIR / "lr_seeds.csv"
+    results.to_csv(results_path, index=False)
+    print("Saved:", results_path)
 
 
 if __name__ == "__main__":

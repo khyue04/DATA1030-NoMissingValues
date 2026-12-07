@@ -38,6 +38,7 @@ def read_split(path):
     for col in continuous_ftrs:
         df[col] = pd.to_numeric(df[col].replace(['', 'NA', 'Exempt'], np.nan))
     df['denied'] = df['denied'].astype(int)
+    df['activity_year'] = df['activity_year'].astype(int)  # read the year as a number
     return df
 
 
