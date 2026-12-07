@@ -3,11 +3,15 @@ import pandas as pd
 import requests as rq
 from pathlib import Path
 
-url = 'https://ffiec.cfpb.gov/v2/data-browser-api/view/csv'
+
+# --------------------------------------------------
+# 1. Load or download the yearly data
+# --------------------------------------------------
+
+url = "https://ffiec.cfpb.gov/v2/data-browser-api/view/csv"
 
 yearly_data = []
-data_dir = Path(__file__).resolve().parent.parent / "data"
-data_dir.mkdir(parents=True, exist_ok=True)
+data_dir = Path(__file__).resolve().parent
 
 for year in range(2018, 2025):
     csv_path = data_dir / f"hmda_{year}_RI.csv"
@@ -55,7 +59,12 @@ for year in range(2018, 2025):
     )
 
     # Verify that the file matches the requested data.
-    required_columns = {"activity_year", "state_code", "loan_purpose"}
+    required_columns = {
+        "activity_year",
+        "state_code",
+        "loan_purpose"
+    }
+
     missing = required_columns - set(raw_df.columns)
 
     if missing:
@@ -64,7 +73,9 @@ for year in range(2018, 2025):
         )
 
     if raw_df.empty:
-        raise ValueError(f"{csv_path.name} contains no observations.")
+        raise ValueError(
+            f"{csv_path.name} contains no observations."
+        )
 
     if not (
         raw_df["activity_year"].eq(str(year)).all()
@@ -78,14 +89,19 @@ for year in range(2018, 2025):
 
     yearly_data.append(raw_df)
 
-# Combine the years into one DataFrame, with a unique row index
-raw_df = pd.concat(yearly_data, ignore_index = True)
+# Combine all seven years with a unique row index.
+raw_df = pd.concat(yearly_data, ignore_index=True)
 
-print('Rows and columns:', raw_df.shape)
-print('Column name:', raw_df.columns.tolist())
+print("Rows and columns:", raw_df.shape)
+print("Column names:", raw_df.columns.tolist())
+
+
+# --------------------------------------------------
+# 2. Select columns and eligible applications
+# --------------------------------------------------
 
 needed_columns = [
-    "activity_year",  
+    "activity_year",
     "action_taken",
     "loan_amount",
     "income",
@@ -116,68 +132,107 @@ needed_columns = [
     "lei"
 ]
 
-# Check for missing columns
 missing_columns = set(needed_columns) - set(raw_df.columns)
-print('Missing columns:', missing_columns)
+print("Missing columns:", missing_columns)
 
 if missing_columns:
-    raise ValueError('The following columns are missing from the dataset: {}'.format(missing_columns))
+    raise ValueError(
+        f"The following columns are missing: {sorted(missing_columns)}"
+    )
 
-# Check that the API returned all seven requested years.
-expected_years = {"2018", "2019", "2020", "2021", "2022", "2023", "2024"}
+expected_years = {str(year) for year in range(2018, 2025)}
+
 if set(raw_df["activity_year"].unique()) != expected_years:
-    raise ValueError("The downloaded CSV does not contain all requested years from 2018 to 2024.")
+    raise ValueError(
+        "The data must contain all requested years from 2018 to 2024."
+    )
 
-# Keep only the selected columns
-df = raw_df[list(needed_columns)].copy()
-print(df.columns)
+df = raw_df[needed_columns].copy()
 
-# Keep actions 1, 2, and 3
-df = df.loc[df["action_taken"].isin(["1", "2", "3"])].copy()
+# Keep only actions 1, 2, and 3.
+df = df.loc[
+    df["action_taken"].isin(["1", "2", "3"])
+].copy()
 
-# Create the target: 1 = denied, 0 = not denied
-df["denied"] = (df["action_taken"] == "3").astype(int) # Equal to "3" gives True -> 1; otherwise False -> 0.
+# Target: 1 = denied; 0 = not denied.
+df["denied"] = (df["action_taken"] == "3").astype(int)
 
 print("Eligible dataset shape:", df.shape)
 
-print("\nTarget counts:")
-print(df["denied"].value_counts().sort_index())
+# Convert activity_year to integers.
+df["activity_year"] = pd.to_numeric(
+    df["activity_year"],
+    errors="raise"
+).astype(int)
 
-print(f"\nDenial rate: {df['denied'].mean():.2%}") # Results in 2 decimal places and percentage format
+# Every requested year must still have eligible applications.
+if set(df["activity_year"].unique()) != set(range(2018, 2025)):
+    raise ValueError(
+        "Every year from 2018 to 2024 must have eligible applications."
+    )
 
-# Containing only the features uses for prediction, excluding the target and action_taken
-feature_df = df.drop(columns=['action_taken', 'denied'])
 
-# Check for missing values, the result is true if any of the conditions is met, otherwise false
-unavilable = (
+# --------------------------------------------------
+# 3. Define development and test periods
+# --------------------------------------------------
+
+train_rows = df["activity_year"].between(2018, 2023)
+test_rows = df["activity_year"].eq(2024)
+
+# Use only development data for exploratory summaries.
+development_df = df.loc[train_rows].copy()
+
+print("\nDevelopment target counts (2018-2023):")
+print(development_df["denied"].value_counts().sort_index())
+
+print(
+    f"\nDevelopment denial rate: "
+    f"{development_df['denied'].mean():.2%}"
+)
+
+
+# --------------------------------------------------
+# 4. Summarize unavailable values in development data
+# --------------------------------------------------
+
+feature_df = development_df.drop(
+    columns=["activity_year", "action_taken", "denied"]
+)
+
+unavailable = (
     feature_df.isna()
     | feature_df.isin(["", "NA", "Exempt"])
 )
 
 missing_summary = pd.DataFrame({
-    'unavailable_count': unavilable.sum(),
-    'unavailable_percent': unavilable.mean() * 100 # The proportion of True values 
+    "unavailable_count": unavailable.sum(),
+    "unavailable_percent": unavailable.mean() * 100
 })
 
+print("\nUnavailable values in development data:")
 print(
     missing_summary.sort_values(
         "unavailable_percent",
-        ascending = False # Highest percentage of missing values first
+        ascending=False
     )
 )
 
+
+# --------------------------------------------------
+# 5. Define feature types and convert numeric columns
+# --------------------------------------------------
+
 numeric_features = [
-    'activity_year',
-    'loan_amount',
-    'income',
-    'loan_to_value_ratio',
-    'property_value',
-    'loan_term',
-    'tract_population',
-    'tract_to_msa_income_percentage',
-    'tract_owner_occupied_units',
-    'tract_one_to_four_family_homes',
-    'tract_median_age_of_housing_units'
+    "loan_amount",
+    "income",
+    "loan_to_value_ratio",
+    "property_value",
+    "loan_term",
+    "tract_population",
+    "tract_to_msa_income_percentage",
+    "tract_owner_occupied_units",
+    "tract_one_to_four_family_homes",
+    "tract_median_age_of_housing_units"
 ]
 
 categorical_features = [
@@ -200,56 +255,70 @@ categorical_features = [
     "lei"
 ]
 
+# Fixed conversions only: no imputer or scaler is fitted here.
 for column in numeric_features:
     df[column] = pd.to_numeric(
-        df[column].replace(["", "NA", "Exempt"], np.nan), # Turn empty strings, "NA", and "Exempt" into NaN
+        df[column].replace(["", "NA", "Exempt"], np.nan),
         errors="raise"
     )
 
-# Check the numerical data types and summary statistics
+# Refresh after converting numeric columns in df.
+development_df = df.loc[train_rows].copy()
+
 print("\nNumerical data types:")
-print(df[numeric_features].dtypes)
+print(development_df[numeric_features].dtypes)
 
 print("\nNumerical summary:")
-print(df[numeric_features].describe())
+print(development_df[numeric_features].describe())
 
-# Check the categorical data types and summary statistics
 print("\nCategorical data types:")
-print(df[categorical_features].dtypes)
+print(development_df[categorical_features].dtypes)
 
 print("\nCategorical summary:")
-print(df[categorical_features].describe(include="all"))
+print(
+    development_df[categorical_features].describe(include="all")
+)
 
-# The predictors are the numeric and categorical features, and the target is denied
+
+# --------------------------------------------------
+# 6. Create predictors and target from ALL years
+# --------------------------------------------------
+
+# activity_year and action_taken are not model predictors.
 X = df[numeric_features + categorical_features].copy()
-y = df['denied'].copy()
+y = df["denied"].copy()
 
-# Select the rows for each period
-train_rows = df['activity_year'].between(2018, 2023)
-test_rows = df['activity_year'] == 2024
-
-# Use all eligible 2018-2023 applications for training
+# Development data: 2018-2023.
+# preprocess_cv.py will create the five expanding-year folds.
 X_train = X.loc[train_rows].copy()
 y_train = y.loc[train_rows].copy()
 
-# Use all eligible 2024 applications for testing
+# Held-out test data: 2024.
 X_test = X.loc[test_rows].copy()
 y_test = y.loc[test_rows].copy()
 
-for name, X_part, y_part in [
-    ("Training (2018-2023)", X_train, y_train),
-    ("Test (2024)", X_test, y_test)
-]:
-    print(
-        f"{name}: {len(X_part)} rows, "
-        f"denial rate: {y_part.mean():.2%}"
-    )  # Check the rows and denial rate for each split
+print(f"\nDevelopment (2018-2023): {len(X_train)} rows")
+print(f"Reserved test (2024): {len(X_test)} rows")
+
+
+# --------------------------------------------------
+# 7. Save both splits, retaining activity_year
+# --------------------------------------------------
 
 for name, X_part, y_part in [
     ("train", X_train, y_train),
     ("test", X_test, y_test)
 ]:
     split_df = X_part.copy()
+
+    # Retrieve the year from the full df, which includes 2024.
+    # Save it as metadata for splitting, not as a model predictor.
+    split_df.insert(
+        0,
+        "activity_year",
+        df.loc[X_part.index, "activity_year"]
+    )
+
     split_df["denied"] = y_part
 
     output_path = data_dir / f"hmda_{name}.csv"
@@ -257,7 +326,7 @@ for name, X_part, y_part in [
 
     print("Saved:", output_path)
 
-# Save the missing-value summary
+# Save the unavailable-value summary for development data only.
 missing_summary.to_csv(
     data_dir / "hmda_missing_summary.csv",
     index_label="feature"
