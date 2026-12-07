@@ -37,7 +37,6 @@ def read_split(path):
     df = pd.read_csv(path, dtype=str, keep_default_na=False)
     for col in continuous_ftrs:
         df[col] = pd.to_numeric(df[col].replace(['', 'NA', 'Exempt'], np.nan))
-    df['activity_year'] = df['activity_year'].astype(int)  # read the year as a number
     df['denied'] = df['denied'].astype(int)
     return df
 
@@ -49,12 +48,32 @@ def dti_categories(missing_position):
     return dti_levels + ['NA', 'Exempt']
 
 
-def continuous_imputer(random_state):
+def continuous_imputer(random_state, max_iter=10, tol=0.05):
     # fill missing continuous values using the other continuous features
     # also add a 0/1 column for each feature that had missing values
-    return IterativeImputer(estimator=RandomForestRegressor(n_estimators=1, random_state=random_state),
-                            random_state=random_state, add_indicator=True, skip_complete=True)
+    forest = RandomForestRegressor(
+        n_estimators=30,
+        max_depth=10,           # smaller trees: less memory, less jumpy predictions
+        min_samples_leaf=20,    # each prediction averages at least 20 rows -> smoother
+        max_features=0.5,
+        max_samples=0.3,        # each tree trains on 30% of rows -> much faster
+        random_state=random_state,
+        n_jobs=1
+    )
+    return IterativeImputer(
+        estimator=forest,
+        initial_strategy="median",
+        max_iter=max_iter,
+        tol=tol,
+        random_state=random_state,
+        add_indicator=True,
+        skip_complete=True
+    )
 
+def signed_log(x):
+    # log scale for skewed dollar amounts; keeps the sign because HMDA income can be negative
+    # NaN stays NaN, so the imputer still sees the missing cells
+    return np.sign(x) * np.log1p(np.abs(x))
 
 def missing_audit(df):
     # one row per feature with missing values
