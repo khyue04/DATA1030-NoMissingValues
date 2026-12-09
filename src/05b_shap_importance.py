@@ -15,7 +15,7 @@ from missing_value_tools import read_split
 from preprocess import FEATURES
 
 
-permutation = import_module("05_permutation_importance")
+permutation = import_module("05a_permutation_importance")
 
 
 def grouped_contributions(model, X):
