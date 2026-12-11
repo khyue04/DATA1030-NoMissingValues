@@ -18,10 +18,10 @@ Intended users: lenders for second-look review, regulators and fair-housing grou
 
   | Model | Validation PR-AUC (mean ± SD) |
   |---|---|
-  | XGBoost | 0.603 ± 0.000 |
-  | Random forest | 0.592 ± 0.002 |
-  | Logistic regression | 0.428 ± 0.000 |
-  | KNN | 0.401 ± 0.000 |
+  | XGBoost | 0.603 ± 0.0004 |
+  | Random forest | 0.595 ± 0.001 |
+  | Logistic regression | 0.439 ± 0.0002 |
+  | KNN | 0.401 ± 0.0001 |
 
 - **XGBoost held up on the 2024 test set.** PR-AUC was 0.614 ± 0.005, compared with a no-skill baseline of 0.094 (the 2024 denial rate). At the selected threshold: precision 0.650, recall 0.504, F1 0.568, accuracy 0.928. Predicting "not denied" for everyone would already give 0.906 accuracy, so accuracy alone is misleading here.
 
