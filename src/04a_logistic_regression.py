@@ -7,8 +7,8 @@ from missing_value_tools import read_split, missing_audit
 from cross_validation import make_year_folds, run_all_seeds
 
 
-DATA_DIR = Path(__file__).resolve().parent
-RESULTS_DIR = Path(__file__).resolve().parent
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 
 
 # --------------------------------------------------
