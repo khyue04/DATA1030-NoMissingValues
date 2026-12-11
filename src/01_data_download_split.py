@@ -11,7 +11,7 @@ from pathlib import Path
 url = "https://ffiec.cfpb.gov/v2/data-browser-api/view/csv"
 
 yearly_data = []
-data_dir = Path(__file__).resolve().parent
+data_dir = Path(__file__).resolve().parent.parent / "data"
 
 for year in range(2018, 2025):
     csv_path = data_dir / f"hmda_{year}_RI.csv"
